@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embervale — Lanterns of the Ninth Vale</title>
+<link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<canvas id="game" aria-label="Embervale open world game"></canvas>
+
+<div id="vignette"></div>
+<div id="hurtFlash"></div>
+
+<!-- Compass strip -->
+<div id="compass" class="hidden"><div id="compassTape"></div><div id="compassNeedle">▼</div></div>
+
+<!-- Player status -->
+<div id="statusPanel" class="hud hidden">
+  <div id="heroName">WREN · LANTERNKEEPER</div>
+  <div class="barRow"><span class="barLabel">HP</span><div class="bar"><div id="hpFill"></div></div><span id="hpText">100</span></div>
+  <div class="barRow"><span class="barLabel">ST</span><div class="bar stamina"><div id="stFill"></div></div><span id="clockText">16:40</span></div>
+  <div id="walletRow"><span id="shardCount">◆ 0 ember shards</span><span id="coinCount">● 0 vale coins</span><span id="placeText">Lantern Village</span></div>
+</div>
+
+<!-- Quest tracker -->
+<div id="questPanel" class="hud hidden">
+  <div id="questKicker">MAIN QUEST · CHAPTER <span id="questChapter">1 / 6</span></div>
+  <div id="questTitle">The Elder's Lantern</div>
+  <div id="questText">Speak with Elder Mara beside the village well.</div>
+  <div id="questMeta"><span id="questDist">◆ 24 m</span><span id="questReward">Reward · 40 coins</span></div>
+  <div id="questProgressWrap"><div id="questProgress"></div></div>
+</div>
+
+<!-- Minimap -->
+<div id="minimapWrap" class="hud hidden">
+  <canvas id="minimap" width="208" height="208"></canvas>
+  <div id="minimapLabel">EMBERVALE <span>M · MAP</span></div>
+</div>
+
+<div id="crosshair" class="hidden">✦</div>
+<div id="interactPrompt" class="hidden"><b>E</b><span id="interactText">Talk</span></div>
+<div id="toast" class="hidden"></div>
+<div id="banner" class="hidden"><div id="bannerKicker">DISCOVERED</div><div id="bannerTitle">Lantern Village</div><div id="bannerSub">Where every road begins with a lit window.</div></div>
+
+<!-- Dialog -->
+<div id="dialog" class="hidden">
+  <div id="dialogName">Elder Mara</div>
+  <div id="dialogText">The vale is dimming, Wren.</div>
+  <div id="dialogHint">E / CLICK · CONTINUE</div>
+</div>
+
+<!-- Boss bar -->
+<div id="bossBar" class="hidden">
+  <div id="bossName">UMBRAL WARDEN · KEEPER OF THE NINTH LANTERN</div>
+  <div id="bossTrack"><div id="bossFill"></div></div>
+</div>
+
+<!-- Big map -->
+<div id="bigMap" class="hidden">
+  <div id="bigMapCard">
+    <div id="bigMapHead"><div><h2>Map of Embervale</h2><p>The Ninth Vale · roads, landmarks and your golden route</p></div><button id="closeMapBtn">ESC · CLOSE</button></div>
+    <canvas id="bigMapCanvas" width="860" height="560"></canvas>
+    <div id="bigMapFoot"><span>◆ Quest route</span><span>▲ You</span><span>⌂ Village</span><span>✦ Landmark</span><span>Drive the brass cart or cross the vale on foot.</span></div>
+  </div>
+</div>
+
+<!-- Title / menus -->
+<div id="menu">
+  <div id="menuShade"></div>
+  <div id="titleCard">
+    <div id="titleKicker">AN OPEN WORLD IN ONE VALLEY</div>
+    <h1>EMBERVALE</h1>
+    <div id="titleSub">Lanterns of the Ninth Vale</div>
+    <p id="titleBlurb">Cross a living valley on foot or by brass cart. Follow the golden route from Lantern Village to the Crystal Shrine, relight the old beacons, and face the Umbral Warden beneath the mountain.</p>
+    <div id="menuButtons">
+      <button id="playBtn" class="primary">▶&nbsp; Enter the Vale</button>
+      <button id="howBtn">How to Play</button>
+      <button id="settingsBtn">Settings</button>
+    </div>
+    <div id="titleStats">
+      <span><b>6</b> story quests</span><span><b>9</b> landmarks</span><span><b>30</b> ember shards</span><span><b>1</b> brass cart</span><span><b>1</b> warden</span>
+    </div>
+    <div id="titleControls">WASD move · Mouse drag camera · E interact / drive · F lantern strike · M map · Shift run</div>
+  </div>
+
+  <div id="howCard" class="menuCard hidden">
+    <h2>How to Play</h2>
+    <div class="howGrid">
+      <div><b>W A S D</b><span>Walk and steer the cart</span></div>
+      <div><b>Mouse drag</b><span>Orbit camera · wheel zooms</span></div>
+      <div><b>E</b><span>Talk, light beacons, enter cart</span></div>
+      <div><b>F / Click</b><span>Lantern strike against wisps</span></div>
+      <div><b>Shift</b><span>Run and spend stamina</span></div>
+      <div><b>Space</b><span>Jump · cart handbrake hop</span></div>
+      <div><b>M</b><span>Open the vale map and route</span></div>
+      <div><b>Esc</b><span>Pause, settings and resume</span></div>
+    </div>
+    <p>Follow the pillar of golden light and the dashed route on your map. Each quest opens the next road: village, market, bridge, lighthouse, ruins, then the shrine. Ember shards heal you and raise your lantern's strength.</p>
+    <button class="backBtn">← Back</button>
+  </div>
+
+  <div id="settingsCard" class="menuCard hidden">
+    <h2>Settings</h2>
+    <label class="settingRow"><span>Music and ambience</span><input id="musicToggle" type="checkbox" checked></label>
+    <label class="settingRow"><span>Rain showers</span><input id="rainToggle" type="checkbox" checked></label>
+    <label class="settingRow"><span>Camera sensitivity</span><input id="sensRange" type="range" min="40" max="160" value="100"></label>
+    <label class="settingRow"><span>Quality</span><select id="qualitySelect"><option value="high">High · shadows</option><option value="low">Low · faster</option></select></label>
+    <p>Settings apply immediately and stay on this device only. The game runs fully offline.</p>
+    <button class="backBtn">← Back</button>
+  </div>
+</div>
+
+<!-- Pause -->
+<div id="pauseMenu" class="hidden">
+  <div class="menuCard">
+    <div id="pauseKicker">EMBERVALE</div>
+    <h2>Paused</h2>
+    <p id="pauseQuest">The Elder's Lantern</p>
+    <button id="resumeBtn" class="primary">▶&nbsp; Resume</button>
+    <button id="pauseMapBtn">Open Map</button>
+    <button id="restartBtn">Restart Story</button>
+  </div>
+</div>
+
+<!-- Victory / defeat -->
+<div id="endMenu" class="hidden">
+  <div class="menuCard">
+    <div id="endKicker">THE NINTH LANTERN BURNS AGAIN</div>
+    <h2 id="endTitle">Dawn over Embervale</h2>
+    <p id="endText">The warden crumbles into ash and fireflies. Every window in the vale answers your lantern.</p>
+    <div id="endStats"></div>
+    <button id="freeRoamBtn" class="primary">✦&nbsp; Keep Exploring</button>
+    <button id="againBtn">Play Story Again</button>
+  </div>
+</div>
+
+<p id="status" role="status" aria-live="polite"></p>
+
+<script src="./vendor/three.min.js"></script>
+<script src="./src/data.js"></script>
+<script src="./src/world.js"></script>
+<script src="./src/actors.js"></script>
+<script src="./src/hud.js"></script>
+<script src="./src/audio.js"></script>
+<script src="./src/main.js"></script>
+</body>
+</html>
