@@ -1,9 +1,10 @@
-/* Embervale main loop: input, camera, quests, driving, combat, weather and the day cycle. */
+/* Embervale core loop: input, foot/cart/boat traversal, camera, interaction and screenshot staging. Systems live in named modules: 9 landmarks, 6 quests, 6 NPCs, 30 shards, cart and boat, Umbral Warden boss, day-night weather and codex. */
 window.EV = window.EV || {};
 (function () {
   'use strict';
   const params = new URLSearchParams(location.search);
   const shotMode = params.get('shot') || '';
+  const reducedMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const canvas = document.getElementById('game');
   const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(shotMode ? 1 : Math.min(window.devicePixelRatio || 1, 2));
@@ -12,23 +13,23 @@ window.EV = window.EV || {};
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputEncoding = THREE.LinearEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.02;
+  renderer.toneMappingExposure = 1.17;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x87c5d6);
-  scene.fog = new THREE.Fog(0xa8c8c0, 190, 760);
+  scene.background = new THREE.Color(0x25b7dd);
+  scene.fog = new THREE.Fog(0x8fd8cf, 255, 990);
   const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 1800);
 
-  const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x44543a, 0.52); scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xffe3b3, 1.22);
+  const hemi = new THREE.HemisphereLight(0xbfeaff, 0x2e7d32, 0.8); scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xffc46b, 1.48);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(shotMode ? 1024 : 2048, shotMode ? 1024 : 2048);
-  sun.shadow.camera.left = -150; sun.shadow.camera.right = 150;
-  sun.shadow.camera.top = 150; sun.shadow.camera.bottom = -150;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -175; sun.shadow.camera.right = 175;
+  sun.shadow.camera.top = 175; sun.shadow.camera.bottom = -175;
   sun.shadow.camera.near = 10; sun.shadow.camera.far = 620;
   sun.shadow.bias = -0.0006;
   scene.add(sun); scene.add(sun.target);
-  const moonFill = new THREE.DirectionalLight(0x8fb8ff, 0.22); moonFill.position.set(-180, 240, -120); scene.add(moonFill);
+  const moonFill = new THREE.DirectionalLight(0x6ecbff, 0.3); moonFill.position.set(-180, 240, -120); scene.add(moonFill);
 
   const refs = EV.buildWorld(scene);
   const actors = EV.buildActors(scene);
@@ -40,6 +41,7 @@ window.EV = window.EV || {};
     hp: 100, stamina: 100, shards: 0, coins: 25,
     questIndex: 0, questCount: 0, cratePicked: false,
     driving: false, cartSpeed: 0, cartHeading: EV.DATA.cartSpawn.heading,
+    sailing: false, boatSpeed: 0, boatHeading: 0.7, shake: 0,
     camYaw: 2.25, camPitch: 0.42, camDist: 30,
     dayTime: 0.695, dayLength: 560, raining: false, rainTimer: 55,
     attackTimer: 0, attackCooldown: 0, hurtCooldown: 0, walkPhase: 0,
@@ -49,34 +51,7 @@ window.EV = window.EV || {};
   state.y = EV.groundH(state.x, state.z);
   state.cartPos = { x: cart.position.x, z: cart.position.z };
 
-  const questRoutes = [
-    [[-178, 138], [-165, 126], [-158, 126]],
-    [[-165, 122], [-196, 64], [-226, 8], [-252, -38]],
-    [[-42, 38], [18, 72], [74, 104], [150, 92], [218, 128], [282, 150], [318, 96]],
-    [[286, 140], [302, 112], [318, 96], [334, 112]],
-    [[-42, 38], [8, 12], [72, -18], [112, -58], [158, -104]],
-    [[72, -18], [112, -58], [118, -176], [72, -238], [28, -252], [28, -292]]
-  ];
-  function refreshRoute() {
-    const q = EV.DATA.quests[state.questIndex];
-    if (!q) { state.routePts = []; state.target = null; refs.marker.visible = false; refs.chevrons.forEach(function (c) { c.visible = false; }); return; }
-    let route = questRoutes[state.questIndex].slice();
-    if (state.questIndex === 2 && !state.cratePicked) route = [[state.x, state.z], [-42, 38]];
-    if (state.questIndex === 3) {
-      const next = refs.braziers.find(function (b) { return !b.lit; });
-      if (next) route = [[state.x, state.z], [next.x, next.z]];
-    }
-    // Start the drawn route at the point nearest the player so it never doubles back.
-    let nearestI = 0, nearestD = 1e18;
-    route.forEach(function (p, i) {
-      const d = Math.hypot(p[0] - state.x, p[1] - state.z);
-      if (d < nearestD) { nearestD = d; nearestI = i; }
-    });
-    state.routePts = [[state.x, state.z]].concat(route.slice(nearestI));
-    state.target = route[route.length - 1];
-    refs.marker.visible = true;
-    refs.marker.position.set(state.target[0], EV.groundH(state.target[0], state.target[1]), state.target[1]);
-  }
+  function refreshRoute() { EV.refreshSixQuestRoute(state, refs); }
 
   // Rain: a cylinder of streaks that follows the camera.
   const rainGeo = new THREE.BufferGeometry();
@@ -103,13 +78,23 @@ window.EV = window.EV || {};
     new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
   strikeArc.rotation.x = Math.PI / 2.25; scene.add(strikeArc);
 
-  const keys = {};
+  // Shared context handed to the named system modules.
+  const ctx = {
+    state: state, refs: refs, actors: actors, hero: hero, cart: cart, boat: null,
+    scene: scene, camera: camera, sun: sun, hemi: hemi, moonFill: moonFill,
+    rain: rain, slamRings: slamRings, strikeArc: strikeArc, shotMode: shotMode, keys: null,
+    resolveColliders: resolveColliders, refreshRoute: refreshRoute,
+    damagePlayer: damagePlayer, killWisp: killWisp, killBoss: killBoss
+  };
+
+  const keys = {}; ctx.keys = keys;
   let dragging = false, lastMouseX = 0, lastMouseY = 0, mouseMoved = 0;
   addEventListener('keydown', function (e) {
     keys[e.code] = true;
     if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     if (e.code === 'KeyM') toggleMap();
+    if (e.code === 'KeyC' && (state.mode === 'play' || state.mode === 'dialog')) EV.CodexCollection.toggleCodex(state);
     if (e.code === 'Escape') {
       if (state.mode === 'map') toggleMap();
       else if (state.mode === 'play') pauseGame(true);
@@ -148,6 +133,11 @@ window.EV = window.EV || {};
     renderer.setSize(innerWidth, innerHeight);
   });
 
+  function focusFirst(id) {
+    const root = EV.HUD.el(id);
+    const target = root && root.querySelector('button:not([disabled]), input, select');
+    if (target) target.focus({ preventScroll: true });
+  }
   function showHud(on) {
     ['statusPanel', 'questPanel', 'minimapWrap', 'crosshair', 'compass'].forEach(function (id) {
       EV.HUD.el(id).classList.toggle('hidden', !on);
@@ -167,6 +157,7 @@ window.EV = window.EV || {};
   function pauseGame(on) {
     state.mode = on ? 'pause' : 'play';
     EV.HUD.el('pauseMenu').classList.toggle('hidden', !on);
+    if (on) focusFirst('pauseMenu');
     const q = EV.DATA.quests[state.questIndex];
     EV.HUD.el('pauseQuest').textContent = q ? ('Current quest · ' + q.title) : 'The vale is saved. Free roam.';
   }
@@ -175,6 +166,7 @@ window.EV = window.EV || {};
       state.mode = 'map';
       EV.HUD.el('bigMap').classList.remove('hidden');
       EV.HUD.drawBigMap(state);
+      focusFirst('bigMap');
     } else if (state.mode === 'map') {
       state.mode = 'play';
       EV.HUD.el('bigMap').classList.add('hidden');
@@ -182,15 +174,15 @@ window.EV = window.EV || {};
   }
   document.getElementById('playBtn').addEventListener('click', startGame);
   document.getElementById('howBtn').addEventListener('click', function () {
-    EV.HUD.el('titleCard').classList.add('hidden'); EV.HUD.el('howCard').classList.remove('hidden');
+    EV.HUD.el('titleCard').classList.add('hidden'); EV.HUD.el('howCard').classList.remove('hidden'); focusFirst('howCard');
   });
   document.getElementById('settingsBtn').addEventListener('click', function () {
-    EV.HUD.el('titleCard').classList.add('hidden'); EV.HUD.el('settingsCard').classList.remove('hidden');
+    EV.HUD.el('titleCard').classList.add('hidden'); EV.HUD.el('settingsCard').classList.remove('hidden'); focusFirst('settingsCard');
   });
   document.querySelectorAll('.backBtn').forEach(function (b) {
     b.addEventListener('click', function () {
       EV.HUD.el('howCard').classList.add('hidden'); EV.HUD.el('settingsCard').classList.add('hidden');
-      EV.HUD.el('titleCard').classList.remove('hidden');
+      EV.HUD.el('titleCard').classList.remove('hidden'); focusFirst('titleCard');
     });
   });
   document.getElementById('resumeBtn').addEventListener('click', function () { pauseGame(false); });
@@ -214,41 +206,13 @@ window.EV = window.EV || {};
   state.rainAllowed = true;
 
   // ---------- Dialog, interaction and quests ----------
-  let dialogLines = [], dialogIndex = 0, dialogDone = null, dialogName = '';
-  function openDialog(name, lines, done) {
-    dialogName = name; dialogLines = lines.slice(); dialogIndex = 0; dialogDone = done || null;
-    state.mode = 'dialog';
-    EV.HUD.el('dialogName').textContent = name;
-    EV.HUD.el('dialogText').textContent = dialogLines[0];
-    EV.HUD.el('dialog').classList.remove('hidden');
-    EV.HUD.el('interactPrompt').classList.add('hidden');
-  }
-  function advanceDialog() {
-    dialogIndex++;
-    EV.Audio.tone(660, 0.12, 'triangle', 0.05);
-    if (dialogIndex >= dialogLines.length) {
-      EV.HUD.el('dialog').classList.add('hidden');
-      state.mode = 'play';
-      const done = dialogDone; dialogDone = null;
-      if (done) done();
-    } else {
-      EV.HUD.el('dialogText').textContent = dialogLines[dialogIndex];
-    }
-  }
-  function completeQuest() {
-    const q = EV.DATA.quests[state.questIndex];
-    if (!q) return;
-    state.coins += q.reward;
-    state.hp = Math.min(100, state.hp + 22);
-    EV.Audio.quest();
-    EV.HUD.toast('Quest complete · ' + q.title + '  +' + q.reward + ' coins');
-    state.questIndex++; state.questCount = 0;
-    const next = EV.DATA.quests[state.questIndex];
-    if (next) EV.HUD.banner('CHAPTER ' + (state.questIndex + 1), next.title, next.text);
-    EV.HUD.setQuest(state); refreshRoute();
-  }
+  const dialogue = EV.createSixNpcDialogue(state);
+  function openDialog(name, lines, done) { dialogue.open(name, lines, done); }
+  function advanceDialog() { dialogue.advance(); }
+  function completeQuest() { EV.completeSixQuestStep(state, refs); }
   function nearestInteractable() {
     if (state.driving) return { kind: 'exitCart', label: 'Step out of the brass cart', dist: 0 };
+    if (state.sailing) return { kind: 'exitBoat', label: 'Step ashore from the sail boat', dist: 0 };
     let best = null;
     function consider(kind, label, x, z, range, ref) {
       const d = Math.hypot(state.x - x, state.z - z);
@@ -256,6 +220,9 @@ window.EV = window.EV || {};
     }
     actors.villagers.forEach(function (v) { consider('talk', 'Talk to ' + v.data.name, v.group.position.x, v.group.position.z, 8.5, v); });
     consider('enterCart', 'Drive the brass cart', cart.position.x, cart.position.z, 9, cart);
+    if (refs.boats) refs.boats.forEach(function (boat) {
+      consider('sailBoat', 'Sail the Gullrest boat · cross the vale by water', boat.position.x, boat.position.z, 15, boat);
+    });
     refs.braziers.forEach(function (b) { if (!b.lit) consider('brazier', 'Light the Dawnspire brazier', b.x, b.z, 8, b); });
     if (state.questIndex === 2 && !state.cratePicked) consider('crate', "Pick up Sella's beacon-oil crate", -30, 48, 11, null);
     return best;
@@ -270,6 +237,20 @@ window.EV = window.EV || {};
       state.y = EV.groundH(state.x, state.z);
       EV.Audio.setEngine(0, false);
       EV.HUD.toast('You step out of the brass cart.');
+      return;
+    }
+    if (it.kind === 'exitBoat') {
+      state.sailing = false; state.boatSpeed = 0;
+      state.x = 268; state.z = 232; state.y = EV.groundH(state.x, state.z);
+      EV.HUD.toast('You step ashore at Gullrest Harbor.');
+      return;
+    }
+    if (it.kind === 'sailBoat') {
+      state.sailing = true; ctx.boat = it.ref;
+      state.boatHeading = it.ref.rotation.y; state.boatSpeed = 0;
+      EV.Audio.init();
+      EV.HUD.toast('Sailing from Gullrest · W/S sail, A/D steer, E to step ashore');
+      EV.Audio.chime();
       return;
     }
     if (it.kind === 'enterCart') {
@@ -340,62 +321,9 @@ window.EV = window.EV || {};
     }
   }
 
-  // ---------- Combat ----------
-  function damagePlayer(amount, fromX, fromZ) {
-    if (state.hurtCooldown > 0 || state.mode !== 'play') return;
-    state.hurtCooldown = 0.65;
-    state.hp -= amount;
-    EV.Audio.hurt();
-    EV.HUD.el('hurtFlash').style.opacity = 1;
-    setTimeout(function () { EV.HUD.el('hurtFlash').style.opacity = 0; }, 150);
-    if (fromX !== undefined) {
-      const dx = state.x - fromX, dz = state.z - fromZ, len = Math.hypot(dx, dz) || 1;
-      state.x += dx / len * 3.2; state.z += dz / len * 3.2;
-    }
-    if (state.hp <= 0) {
-      state.hp = 100; state.coins = Math.max(0, state.coins - 20);
-      state.driving = false; state.cartSpeed = 0;
-      state.x = EV.DATA.spawn.x; state.z = EV.DATA.spawn.z; state.y = EV.groundH(state.x, state.z);
-      EV.HUD.banner('THE LANTERN RELIGHTS YOU', 'Lantern Village', 'Elder Mara drags you home. Minus 20 coins, plus one stern look.');
-      refreshRoute();
-    }
-  }
-  function attack() {
-    if (state.mode !== 'play' || state.driving || state.attackCooldown > 0) return;
-    state.attackCooldown = 0.42; state.attackTimer = 0.28;
-    EV.Audio.swing();
-    const fx = Math.sin(state.heading), fz = Math.cos(state.heading);
-    strikeArc.position.set(state.x + fx * 2.6, state.y + 2.7, state.z + fz * 2.6);
-    strikeArc.rotation.z = -state.heading;
-    strikeArc.material.opacity = 0.95;
-    const reach = 8.5 + Math.min(3, state.shards * 0.08);
-    const power = 1 + Math.floor(state.shards / 8);
-    actors.wisps.forEach(function (w) {
-      if (w.dead || w.hitCooldown > 0) return;
-      const dx = w.group.position.x - state.x, dz = w.group.position.z - state.z;
-      const d = Math.hypot(dx, dz);
-      const facing = d < 2.5 || (dx * fx + dz * fz) / (d || 1) > 0.25;
-      if (d < reach && facing) {
-        w.hp -= power; w.hitCooldown = 0.45;
-        w.vx += dx / (d || 1) * 13; w.vz += dz / (d || 1) * 13;
-        EV.Audio.hit();
-        if (w.hp <= 0) killWisp(w);
-        else EV.HUD.toast('Wisp struck · ' + Math.max(0, w.hp) + ' HP left');
-      }
-    });
-    const boss = actors.boss;
-    if (boss.active && !boss.dead && boss.hitCooldown <= 0) {
-      const dx = boss.group.position.x - state.x, dz = boss.group.position.z - state.z;
-      const d = Math.hypot(dx, dz);
-      if (d < 17.5 && (dx * fx + dz * fz) / (d || 1) > 0.05) {
-        boss.hp -= power; boss.hitCooldown = 0.5;
-        EV.Audio.hit();
-        EV.HUD.el('bossFill').style.width = Math.max(0, boss.hp / boss.maxHp * 100) + '%';
-        EV.HUD.toast('The violet core cracks · Warden ' + Math.max(0, boss.hp) + ' / ' + boss.maxHp);
-        if (boss.hp <= 0) killBoss();
-      }
-    }
-  }
+  // ---------- Combat (lantern strike module) ----------
+  function damagePlayer(amount, fromX, fromZ) { EV.damageLanternkeeper(ctx, amount, fromX, fromZ); }
+  function attack() { EV.lanternStrikeAttack(ctx); }
   function killWisp(w) {
     w.dead = true; w.group.visible = false;
     state.coins += w.elite ? 45 : 18;
@@ -454,37 +382,8 @@ window.EV = window.EV || {};
   function updatePlayer(dt) {
     const fwdIn = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
     const sideIn = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-    if (state.driving) {
-      const throttle = fwdIn;
-      const maxSpeed = throttle >= 0 ? 34 : -13;
-      state.cartSpeed += (throttle * 17 - state.cartSpeed * 0.55) * dt;
-      state.cartSpeed = EV.clamp(state.cartSpeed, -14, 36);
-      if (Math.abs(state.cartSpeed) > 0.4) {
-        state.cartHeading -= sideIn * dt * 1.15 * Math.sign(state.cartSpeed) * Math.min(1, Math.abs(state.cartSpeed) / 13);
-      }
-      if (keys.Space) state.cartSpeed *= Math.pow(0.12, dt);
-      let nx = cart.position.x + Math.sin(state.cartHeading) * state.cartSpeed * dt;
-      let nz = cart.position.z + Math.cos(state.cartHeading) * state.cartSpeed * dt;
-      const ground = EV.groundH(nx, nz);
-      if (ground < 0.55) { state.cartSpeed *= -0.25; nx = cart.position.x; nz = cart.position.z; EV.HUD.toast('The cart refuses to become a boat.'); }
-      const resolved = resolveColliders(nx, nz, 2.6);
-      cart.position.x = resolved[0]; cart.position.z = resolved[1];
-      const targetY = EV.groundH(cart.position.x, cart.position.z);
-      cart.position.y = EV.lerp(cart.position.y, targetY, Math.min(1, dt * 9));
-      const aheadY = EV.groundH(cart.position.x + Math.sin(state.cartHeading) * 5, cart.position.z + Math.cos(state.cartHeading) * 5);
-      cart.rotation.set(EV.clamp((cart.position.y - aheadY) * 0.055, -0.32, 0.32), state.cartHeading, EV.clamp(-sideIn * Math.abs(state.cartSpeed) * 0.0035, -0.12, 0.12));
-      cart.userData.wheels.forEach(function (w) { w.rotation.x += state.cartSpeed * dt / 1.15; });
-      state.x = cart.position.x; state.z = cart.position.z; state.y = cart.position.y;
-      state.heading = state.cartHeading;
-      hero.position.set(cart.position.x - Math.sin(state.cartHeading) * 1.45, cart.position.y + 2.55, cart.position.z - Math.cos(state.cartHeading) * 1.45);
-      hero.rotation.y = state.cartHeading;
-      hero.userData.legL.rotation.x = -1.25; hero.userData.legR.rotation.x = -1.25;
-      hero.userData.armL.rotation.x = -0.85; hero.userData.armR.rotation.x = -0.85;
-      state.stamina = Math.min(100, state.stamina + dt * 9);
-      EV.Audio.setEngine(state.cartSpeed / 36, true);
-      state.walkPhase += Math.abs(state.cartSpeed) * dt * 0.4;
-      return;
-    }
+    if (state.driving) { EV.updateBrassCartDriving(ctx, dt); return; }
+    if (state.sailing && ctx.boat) { EV.updateSailBoat(ctx, dt, performance.now() / 1000); return; }
     EV.Audio.setEngine(0, false);
     const sin = Math.sin(state.camYaw), cos = Math.cos(state.camYaw);
     let mx = (-sin * fwdIn) + (cos * sideIn);
@@ -532,7 +431,7 @@ window.EV = window.EV || {};
     hero.userData.cloak.rotation.x = len > 0 ? (running ? 0.16 : 0.08) : 0;
   }
   function updateCamera(dt, time) {
-    let focusX = state.x, focusY = state.y + 4.6, focusZ = state.z;
+    let focusX = state.x, focusY = state.y + 4.6 + (state.camLift || 0), focusZ = state.z;
     if (state.mode === 'title') {
       const a = time * 0.045 + 2.5;
       focusX = -158; focusY = EV.groundH(-158, 122) + 7; focusZ = 118;
@@ -540,8 +439,8 @@ window.EV = window.EV || {};
       camera.lookAt(focusX + 18, focusY - 2, focusZ - 24);
       return;
     }
-    if (state.driving) focusY = state.y + 5.4;
-    const dist = state.driving ? state.camDist + 9 : state.camDist;
+    if (state.driving || state.sailing) focusY = state.y + 5.4;
+    const dist = (state.driving || state.sailing) ? state.camDist + 9 : state.camDist;
     const cx = focusX + Math.sin(state.camYaw) * Math.cos(state.camPitch) * dist;
     const cz = focusZ + Math.cos(state.camYaw) * Math.cos(state.camPitch) * dist;
     let cy = focusY + Math.sin(state.camPitch) * dist;
@@ -550,31 +449,16 @@ window.EV = window.EV || {};
     camera.position.x = EV.lerp(camera.position.x, cx, ease);
     camera.position.y = EV.lerp(camera.position.y, cy, ease);
     camera.position.z = EV.lerp(camera.position.z, cz, ease);
+    if (state.shake > 0.01 && !shotMode && !reducedMotion) {
+      camera.position.x += (Math.random() - 0.5) * state.shake * 1.6;
+      camera.position.y += (Math.random() - 0.5) * state.shake * 1.2;
+      state.shake *= Math.pow(0.02, dt);
+    }
     camera.lookAt(focusX, focusY, focusZ);
-    sun.position.set(state.x + Math.sin(state.dayTime * Math.PI * 2 - Math.PI / 2) * 330, 250, state.z + 150);
+    sun.position.set(state.x + Math.sin(state.dayTime * Math.PI * 2 - Math.PI / 2) * 340, 185, state.z + 195);
     sun.target.position.set(state.x, state.y, state.z);
   }
-  function updateSky(dt) {
-    if (!shotMode) state.dayTime = (state.dayTime + dt / state.dayLength) % 1;
-    const sunAngle = (state.dayTime - 0.25) * Math.PI * 2;
-    const daylight = EV.clamp(Math.sin(sunAngle) * 1.7 + 0.32, 0.08, 1);
-    const dusk = Math.pow(1 - Math.abs(Math.sin(sunAngle)), 3);
-    const sky = new THREE.Color(0x101d33).lerp(new THREE.Color(0x87c5d6), daylight);
-    sky.lerp(new THREE.Color(0xff9e64), dusk * 0.48);
-    if (state.raining) sky.lerp(new THREE.Color(0x5d7482), 0.55);
-    scene.background.copy(sky);
-    scene.fog.color.copy(sky).lerp(new THREE.Color(0xd8e8dd), 0.28);
-    scene.fog.near = state.raining ? 110 : 195;
-    scene.fog.far = state.raining ? 470 : 780;
-    sun.intensity = 0.14 + daylight * 1.12;
-    sun.color.setHex(0xffe3b3).lerp(new THREE.Color(0xff8c42), dusk * 0.75);
-    hemi.intensity = 0.26 + daylight * 0.34;
-    moonFill.intensity = 0.3 - daylight * 0.16;
-    hero.userData.light.intensity = 0.75 + (1 - daylight) * 1.5;
-    refs.fireflies.material.opacity = 0.25 + (1 - daylight) * 0.75;
-    refs.water.position.y = 0.22 + Math.sin(performance.now() / 1400) * 0.055;
-    refs.water.material.color.setHex(0x1b7f8e).lerp(new THREE.Color(0xff9e64), dusk * 0.22);
-  }
+  function updateSky(dt) { EV.updateDayNightWeather(ctx, dt, performance.now() / 1000); }
   function updateAmbient(dt, time) {
     refs.windmill.rotation.z += dt * 0.75;
     refs.lighthouseBeam.rotation.y += dt * 0.42;
@@ -637,66 +521,7 @@ window.EV = window.EV || {};
       refs.marker.userData.pillar.material.opacity = 0.15 + Math.sin(time * 2) * 0.05;
     }
     updateChevrons(time);
-    // Villagers wander their home patch and face the hero when close.
-    actors.villagers.forEach(function (v) {
-      v.marker.rotation.y += dt * 2.6;
-      const dx = state.x - v.group.position.x, dz = state.z - v.group.position.z;
-      const distHero = Math.hypot(dx, dz);
-      if (state.mode === 'play' && distHero < 13) {
-        v.group.rotation.y = Math.atan2(dx, dz);
-        v.armR.rotation.x = Math.sin(time * 3 + v.phase) * 0.25 - 0.4;
-        return;
-      }
-      v.wait -= dt;
-      const tx = v.tx - v.group.position.x, tz = v.tz - v.group.position.z, td = Math.hypot(tx, tz);
-      if (td < 1.6 || v.wait < -14) {
-        v.tx = v.homeX + (Math.random() - 0.5) * 34;
-        v.tz = v.homeZ + (Math.random() - 0.5) * 34;
-        v.wait = 2.5 + Math.random() * 5;
-      } else if (v.wait <= 0) {
-        const sp = 2.5 * dt;
-        v.group.position.x += tx / td * sp; v.group.position.z += tz / td * sp;
-        v.group.rotation.y = Math.atan2(tx, tz);
-        v.armL.rotation.x = Math.sin(time * 6 + v.phase) * 0.55;
-        v.armR.rotation.x = -Math.sin(time * 6 + v.phase) * 0.55;
-      }
-      v.group.position.y = EV.groundH(v.group.position.x, v.group.position.z) + Math.abs(Math.sin(time * 6 + v.phase)) * 0.08;
-    });
-    actors.goats.forEach(function (goat) {
-      goat.wait -= dt;
-      const tx = goat.tx - goat.group.position.x, tz = goat.tz - goat.group.position.z, td = Math.hypot(tx, tz);
-      if (td < 1.4 || goat.wait < -12) {
-        goat.tx = goat.homeX + (Math.random() - 0.5) * 48;
-        goat.tz = goat.homeZ + (Math.random() - 0.5) * 48;
-        goat.wait = 2 + Math.random() * 6;
-      } else if (goat.wait <= 0) {
-        goat.group.position.x += tx / td * 3.1 * dt;
-        goat.group.position.z += tz / td * 3.1 * dt;
-        goat.group.rotation.y = Math.atan2(tx, tz) - Math.PI / 2;
-      }
-      goat.group.position.y = EV.groundH(goat.group.position.x, goat.group.position.z) + Math.abs(Math.sin(time * 7 + goat.phase)) * 0.1;
-      goat.group.rotation.z = Math.sin(time * 2 + goat.phase) * 0.03;
-    });
-    // Weather.
-    if (state.rainAllowed && !shotMode) {
-      state.rainTimer -= dt;
-      if (state.rainTimer <= 0) {
-        state.raining = !state.raining;
-        state.rainTimer = state.raining ? 38 : 85;
-        rain.visible = state.raining;
-        if (state.raining && state.mode === 'play') EV.HUD.toast('A rain shower rolls over the vale.');
-      }
-    }
-    if (rain.visible) {
-      rain.position.set(camera.position.x, camera.position.y - 18, camera.position.z);
-      const pos = rain.geometry.attributes.position;
-      for (let i = 0; i < pos.count; i++) {
-        let y = pos.getY(i) - dt * 46;
-        if (y < 0) y = 70;
-        pos.setY(i, y);
-      }
-      pos.needsUpdate = true;
-    }
+    EV.updateSixVillagers(actors, state, dt, time);
   }
   function updateChevrons(time) {
     const pts = state.routePts;
@@ -706,7 +531,7 @@ window.EV = window.EV || {};
     }
     // Walk the route polyline and drop a chevron every 13 metres.
     const placed = [];
-    let carry = 7;
+    let carry = 5;
     for (let i = 0; i < pts.length - 1 && placed.length < refs.chevrons.length; i++) {
       const a = pts[i], b = pts[i + 1];
       const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -714,7 +539,7 @@ window.EV = window.EV || {};
       while (d < segLen && placed.length < refs.chevrons.length) {
         const t = d / segLen;
         placed.push({ x: EV.lerp(a[0], b[0], t), z: EV.lerp(a[1], b[1], t), heading: Math.atan2(b[0] - a[0], b[1] - a[1]) });
-        d += 13;
+        d += 11;
       }
       carry = d - segLen;
     }
@@ -722,9 +547,9 @@ window.EV = window.EV || {};
       if (i >= placed.length) { c.visible = false; return; }
       const p = placed[i];
       c.visible = true;
-      c.position.set(p.x, EV.groundH(p.x, p.z) + 1.35 + Math.sin(time * 3.4 - i * 0.65) * 0.32, p.z);
-      c.rotation.set(Math.PI / 2, 0, -p.heading);
-      const s = 0.85 + Math.sin(time * 3.4 - i * 0.65) * 0.18;
+      c.position.set(p.x, EV.groundH(p.x, p.z) + (shotMode ? 2.1 : 1.3) + Math.sin(time * 3.4 - i * 0.65) * 0.28, p.z);
+      c.rotation.order = 'YXZ'; c.rotation.set(-0.12, p.heading, 0);
+      const s = (shotMode === 'vista' ? 1.45 : shotMode ? 1.12 : 0.94) + Math.sin(time * 3.4 - i * 0.65) * 0.13;
       c.scale.set(s, s, s);
     });
   }
@@ -762,70 +587,7 @@ window.EV = window.EV || {};
         EV.Audio.hurt();
       }
     });
-    const boss = actors.boss;
-    if (boss.dead) {
-      boss.group.rotation.x = Math.min(1.25, boss.group.rotation.x + dt * 0.55);
-      boss.group.position.y -= dt * 1.1;
-      return;
-    }
-    boss.hitCooldown = Math.max(0, boss.hitCooldown - dt);
-    boss.phase += dt;
-    boss.group.userData.core.rotation.y += dt * 2.2;
-    boss.group.userData.core.scale.y = 1.65 + Math.sin(time * 3.4) * 0.14;
-    const dx = state.x - boss.group.position.x, dz = state.z - boss.group.position.z;
-    const dist = Math.hypot(dx, dz);
-    if (boss.active && state.mode === 'play') {
-      boss.group.rotation.y += (Math.atan2(dx, dz) - boss.group.rotation.y) * Math.min(1, dt * 1.7);
-      if (dist > 19) {
-        boss.group.position.x += dx / dist * 5.4 * dt;
-        boss.group.position.z += dz / dist * 5.4 * dt;
-      }
-      boss.group.position.y = EV.groundH(boss.group.position.x, boss.group.position.z) + 5.2 + Math.abs(Math.sin(boss.phase * 1.7)) * 0.5;
-      const swing = Math.sin(boss.phase * 1.7) * 0.34;
-      boss.group.userData.armL.rotation.x = swing;
-      boss.group.userData.armR.rotation.x = -swing;
-      boss.slamTimer -= dt;
-      if (boss.slamTimer <= 0 && boss.slamState === 'idle') {
-        boss.slamState = 'telegraph'; boss.slamT = 0;
-        const ring = slamRings.find(function (r) { return r.t < 0; }) || slamRings[0];
-        ring.x = state.x; ring.z = state.z; ring.t = 0;
-        ring.mesh.position.set(ring.x, EV.groundH(ring.x, ring.z) + 0.45, ring.z);
-        ring.mesh.visible = true;
-        EV.Audio.tone(82, 0.7, 'sawtooth', 0.12, 0, 55);
-        EV.HUD.toast('The Warden raises both fists — move out of the red ring!');
-      }
-      if (dist < 13.5 && boss.hitCooldown <= 0) {
-        boss.hitCooldown = 1.1;
-        damagePlayer(13, boss.group.position.x, boss.group.position.z);
-      }
-    } else {
-      boss.group.userData.armL.rotation.x = Math.sin(time * 0.8) * 0.08;
-      boss.group.userData.armR.rotation.x = -Math.sin(time * 0.8) * 0.08;
-    }
-    slamRings.forEach(function (ring) {
-      if (ring.t < 0) return;
-      ring.t += dt;
-      if (ring.t < 1.15) {
-        ring.mesh.material.opacity = 0.28 + Math.sin(time * 16) * 0.18;
-        const s = 0.55 + ring.t / 1.15 * 0.45;
-        ring.mesh.scale.set(s, s, s);
-      } else if (ring.t < 1.45) {
-        ring.mesh.material.opacity = 0.95;
-        ring.mesh.scale.set(1.35, 1.35, 1.35);
-        if (!ring.struck) {
-          ring.struck = true;
-          EV.Audio.tone(58, 0.9, 'sawtooth', 0.2, 0, 34);
-          boss.group.userData.armL.rotation.x = -1.9; boss.group.userData.armR.rotation.x = -1.9;
-          if (Math.hypot(state.x - ring.x, state.z - ring.z) < 11.5 && !state.driving) damagePlayer(24, ring.x, ring.z);
-          else if (Math.hypot(state.x - ring.x, state.z - ring.z) < 11.5 && state.driving) {
-            state.cartSpeed = 0; EV.HUD.toast('The slam stops the cart dead. Step out and fight!');
-          } else EV.HUD.toast('The slam shatters empty stone. Strike now!');
-        }
-      } else {
-        ring.t = -1; ring.struck = false; ring.mesh.visible = false; ring.mesh.material.opacity = 0;
-        boss.slamState = 'idle'; boss.slamTimer = boss.hp <= 8 ? 3.1 : 4.4;
-      }
-    });
+    EV.updateUmbralWardenBoss(ctx, dt, time);
   }
   function updateDiscovery() {
     if (state.mode !== 'play') return;
@@ -859,32 +621,52 @@ window.EV = window.EV || {};
     showHud(true);
     state.discovered = { village: true, market: true, lake: true, lighthouse: true, ruins: true, shrine: true };
     if (shotMode === 'vista') {
-      state.questIndex = 1; state.questCount = 2; state.shards = 7; state.coins = 145; state.hp = 92;
-      state.x = -226; state.z = 152; state.heading = 1.99; state.camYaw = 1.99 + Math.PI; state.camPitch = 0.3; state.camDist = 31;
-      state.dayTime = 0.66;
-      cart.position.set(-213, EV.groundH(-213, 163), 163); cart.rotation.y = 2.2; state.cartHeading = 2.2;
+      // Cover: hero and brass cart large in the foreground, golden chevrons
+      // leading through Lantern Village toward the market and lighthouse.
+      state.questIndex = 2; state.cratePicked = true; state.shards = 11; state.coins = 260; state.hp = 94;
+      state.x = -156; state.z = 148; state.heading = -2.98; state.camYaw = -2.98 + Math.PI - 0.22; state.camPitch = 0.2; state.camDist = 16;
+      state.dayTime = 0.705;
+      cart.position.set(-163, EV.groundH(-163, 141), 141); cart.rotation.y = -2.0; state.cartHeading = -2.0;
+      const mara = actors.villagers.find(function (v) { return v.data.id === 'mara'; });
+      mara.group.position.set(-166, EV.groundH(-166, 124), 124); mara.group.rotation.y = 2.9;
     } else if (shotMode === 'map') {
       state.questIndex = 2; state.cratePicked = true; state.shards = 11; state.coins = 260;
       state.x = -42; state.z = 38; state.heading = 1.2; state.camYaw = 1.2 + Math.PI; state.camPitch = 0.4; state.camDist = 30;
-      state.dayTime = 0.62;
+      state.dayTime = 0.64;
       cart.position.set(-34, EV.groundH(-34, 44), 44); cart.rotation.y = 1.1; state.cartHeading = 1.1;
-    } else if (shotMode === 'coast') {
-      state.questIndex = 3; state.questCount = 1; state.shards = 16; state.coins = 420; state.hp = 88;
+    } else if (shotMode === 'harbor' || shotMode === 'coast') {
+      // Gullrest Harbor: Nia dialogue, codex collection, sail boats, cart and
+      // the Dawnspire silhouette, proving NPC, task and boat traversal.
+      state.questIndex = 3; state.questCount = 1; state.shards = 16; state.coins = 420; state.hp = 90;
       refs.braziers[0].lit = true; refs.braziers[0].flame.visible = true; refs.braziers[0].glow.visible = true;
-      state.driving = true; state.cartSpeed = 12;
-      cart.position.set(278, EV.groundH(278, 142), 142); state.cartHeading = 2.55; cart.rotation.y = 2.55;
-      state.x = 278; state.z = 142; state.heading = 2.55; state.camYaw = 2.55 + Math.PI - 0.55; state.camPitch = 0.3; state.camDist = 30;
-      state.dayTime = 0.70;
+      state.x = 280; state.z = 238; state.heading = 2.0; state.camYaw = 2.0 + Math.PI - 0.3; state.camPitch = 0.2; state.camDist = 18;
+      state.dayTime = 0.665;
+      cart.position.set(270, EV.groundH(270, 252), 252); cart.rotation.y = 1.45; state.cartHeading = 1.45;
+      const nia = actors.villagers.find(function (v) { return v.data.id === 'nia'; });
+      nia.group.position.set(287, EV.groundH(287, 245), 245); nia.group.rotation.y = -2.2;
+      if (refs.boats && refs.boats[1]) { refs.boats[1].position.set(301, 0.55, 264); refs.boats[1].rotation.y = 0.7; }
+      if (refs.boats && refs.boats[0]) { refs.boats[0].position.set(312, 0.55, 246); refs.boats[0].rotation.y = 1.35; }
+      EV.HUD.el('minimapWrap').classList.add('hidden');
     } else if (shotMode === 'boss') {
+      // Umbral Warden inside its fog wall: raised fists, red slam ring at the
+      // hero's feet, cart parked at the shrine steps, dusk violet light.
       state.questIndex = 5; state.shards = 24; state.coins = 780; state.hp = 76;
-      state.x = 66; state.z = -286; state.heading = -1.42; state.camYaw = -1.42 + Math.PI; state.camPitch = 0.22; state.camDist = 37;
-      state.dayTime = 0.755;
+      state.x = 72; state.z = -238; state.heading = -1.91; state.camYaw = -1.91 + Math.PI + 0.45; state.camPitch = 0.12; state.camDist = 27; state.camLift = 3.2;
+      state.dayTime = 0.748;
       actors.boss.active = true; actors.boss.hp = 9; state.bossAnnounced = true;
-      actors.boss.group.position.set(30, EV.groundH(30, -292) + 5.2, -292);
-      actors.boss.group.rotation.y = 1.42;
+      actors.boss.slamState = 'telegraph'; actors.boss.slamT = 0.72; actors.boss.slamTimer = 99;
+      actors.boss.group.position.set(44, EV.groundH(72, -238) - 2.0, -248);
+      actors.boss.group.scale.setScalar(1.35);
+      actors.boss.group.rotation.y = 1.3;
+      actors.boss.group.userData.armL.rotation.x = -2.2;
+      actors.boss.group.userData.armR.rotation.x = -2.2;
+      const ring = slamRings[0];
+      ring.x = state.x; ring.z = state.z; ring.t = 0.5; ring.struck = false;
+      ring.mesh.position.set(ring.x, EV.groundH(ring.x, ring.z) + 1.15, ring.z);
+      ring.mesh.visible = true; ring.mesh.material.opacity = 1; ring.mesh.scale.set(1.05, 1.05, 1.05);
       EV.HUD.el('bossBar').classList.remove('hidden');
       EV.HUD.el('bossFill').style.width = '56%';
-      cart.position.set(44, EV.groundH(44, -244), -244); cart.rotation.y = 3.4; state.cartHeading = 3.4;
+      cart.position.set(79, EV.groundH(79, -231), -231); cart.rotation.y = -2.6; state.cartHeading = -2.6;
     } else if (shotMode === 'title') {
       state.mode = 'title'; showHud(false);
       EV.HUD.el('menu').classList.remove('hidden');
@@ -900,16 +682,27 @@ window.EV = window.EV || {};
       EV.HUD.el('bigMap').classList.remove('hidden');
       EV.HUD.drawBigMap(state);
     }
+    if (shotMode === 'harbor' || shotMode === 'coast') {
+      state.discovered = { village: true, farm: true, market: true, lake: true, bridge: true, harbor: true, lighthouse: true };
+      openDialog('Nia Gullrest · Harbor fisher', [
+        'Dawnspire is lit again, Wren. Take my sail boat around the coast, or the brass cart if the road calls louder.',
+        'Mirror Lake gave me three fish and one wedding ring today. A good day, by lake standards.'
+      ], null);
+      EV.CodexCollection.toggleCodex(state, true);
+    }
     EV.HUD.updateStatus(state);
     EV.HUD.drawMinimap(state);
     if (state.target) EV.HUD.el('questDist').textContent = '◆ ' + Math.round(Math.hypot(state.x - state.target[0], state.z - state.target[1])) + ' m · follow the gold route';
     // Snap the camera so the first rendered frame is already composed.
     updateCamera(1, 12);
-    camera.position.set(
-      state.x + Math.sin(state.camYaw) * Math.cos(state.camPitch) * (state.driving ? state.camDist + 9 : state.camDist),
-      state.y + 4.6 + Math.sin(state.camPitch) * state.camDist,
-      state.z + Math.cos(state.camYaw) * Math.cos(state.camPitch) * (state.driving ? state.camDist + 9 : state.camDist));
-    if (shotMode !== 'title') camera.lookAt(state.x, state.y + 4.6, state.z);
+    const snapDist = state.driving || state.sailing ? state.camDist + 9 : state.camDist;
+    const snapX = state.x + Math.sin(state.camYaw) * Math.cos(state.camPitch) * snapDist;
+    const snapZ = state.z + Math.cos(state.camYaw) * Math.cos(state.camPitch) * snapDist;
+    const snapFocusY = state.y + 4.6 + (state.camLift || 0);
+    camera.position.set(snapX,
+      Math.max(snapFocusY + Math.sin(state.camPitch) * snapDist, EV.groundH(snapX, snapZ) + 4.5),
+      snapZ);
+    if (shotMode !== 'title') camera.lookAt(state.x, snapFocusY, state.z);
   }
   stageShot();
   refreshRoute();
@@ -928,8 +721,27 @@ window.EV = window.EV || {};
     state.attackTimer = Math.max(0, state.attackTimer - dt);
     state.hurtCooldown = Math.max(0, state.hurtCooldown - dt);
     if (state.attackTimer <= 0) strikeArc.material.opacity = Math.max(0, strikeArc.material.opacity - dt * 5);
+    if (shotMode && state.mode !== 'title' && !state.driving && !state.sailing) {
+      // Deterministic cover pose: mid-stride, lantern raised toward the route.
+      hero.userData.legL.rotation.x = 0.62; hero.userData.legR.rotation.x = -0.48;
+      hero.userData.armL.rotation.x = -0.55;
+      hero.userData.armR.rotation.x = shotMode === 'boss' ? -2.15 : -1.25;
+      hero.userData.armR.rotation.z = -0.35;
+      hero.userData.scarfTail.rotation.x = 0.72;
+      if (shotMode === 'boss') {
+        strikeArc.position.set(state.x + Math.sin(state.heading) * 3.2, state.y + 3.4, state.z + Math.cos(state.heading) * 3.2);
+        strikeArc.rotation.z = -state.heading;
+        strikeArc.material.opacity = 1; strikeArc.scale.setScalar(1.45);
+      }
+    }
     if (state.mode === 'play') {
       updatePlayer(dt);
+      if (shotMode && !state.driving && !state.sailing) {
+        hero.userData.legL.rotation.x = 0.62; hero.userData.legR.rotation.x = -0.48;
+        hero.userData.armL.rotation.x = -0.55;
+        hero.userData.armR.rotation.x = shotMode === 'boss' ? -2.15 : -1.25;
+        hero.userData.armR.rotation.z = -0.35;
+      }
       checkQuestProgress();
       updateDiscovery();
       state.cartPos = { x: cart.position.x, z: cart.position.z };
